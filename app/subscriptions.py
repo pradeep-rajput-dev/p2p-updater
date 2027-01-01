@@ -122,7 +122,7 @@ class MongoStore:
         from pymongo import UpdateOne
         if not chat_ids:
             return
-        expiry = now + timedelta(seconds=30)
+        expiry = now + timedelta(seconds=4)
         ops = [UpdateOne({"_id": f"{chat_id}:{fingerprint}"}, {
             "$setOnInsert": {"chat_id": chat_id, "sent": False},
             "$set": {"body": body, "expires_at": expiry}

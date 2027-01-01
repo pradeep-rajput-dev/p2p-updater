@@ -1,8 +1,10 @@
 import copy
 import unittest
-from unittest.mock import MagicMock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, patch
 
-from bot import Bot, parse_offer, plan_keyboard
+from bot import (Bot, display_rate, display_time, offer_text, parse_ad_time,
+                 parse_offer, plan_keyboard)
 
 
 def example():
@@ -74,6 +76,73 @@ class FilterTests(unittest.TestCase):
         row = example()
         row["adv"]["tradeType"] = "BUY"
         self.assertIsNone(parse_offer(row))
+
+
+class NotificationDetailsTests(unittest.TestCase):
+    def test_ad_and_seller_details(self):
+        row = example()
+        row["adv"].update(createTime=1704067200000, payTimeLimit=15)
+        row["advertiser"].update(orderCount=200, monthOrderCount=30,
+                                  completedOrderNumOfLatest30day=28,
+                                  monthFinishRate="0.95", positiveRate="0.98",
+                                  advConfirmTime=45)
+        offer = parse_offer(row)
+        self.assertEqual(offer["completion"], "95.00%")
+        self.assertEqual(offer["feedback"], "98.00%")
+        self.assertEqual(offer["completed_month"], "28")
+        self.assertEqual(display_time(offer["created_at"]), "01-01-2024 05:30:00 IST")
+        self.assertIn("विक्रेता: Example", offer_text(offer, datetime.now(timezone.utc)))
+        self.assertIn("पेमेंट समय सीमा: 15 मिनट", offer_text(offer))
+
+    def test_missing_details_are_not_invented(self):
+        offer = parse_offer(example())
+        self.assertIsNone(offer["created_at"])
+        self.assertEqual(offer["feedback"], "उपलब्ध नहीं")
+        self.assertEqual(offer["completion"], "उपलब्ध नहीं")
+        self.assertIsNone(parse_ad_time("invalid"))
+        self.assertEqual(display_rate("NaN"), "उपलब्ध नहीं")
+
+    def test_monitor_checks_and_enqueues_details(self):
+        import threading
+
+        class OneCycle:
+            done = False
+            delay = None
+
+            def is_set(self):
+                return self.done
+
+            def wait(self, delay):
+                self.delay = delay
+                self.done = True
+
+        bot = Bot.__new__(Bot)
+        bot.stop = OneCycle()
+        bot.live_lock = threading.Lock()
+        bot.live_offers = {}
+        bot.store = MagicMock()
+        bot.store.active_chat_ids.return_value = [42]
+        with patch.dict("os.environ", {"P2P_PAGES": "1"}), patch(
+                "bot.request_json", return_value={"success": True, "data": [example()]}):
+            bot.monitor()
+        self.assertGreater(bot.stop.delay, 0)
+        self.assertLessEqual(bot.stop.delay, 2)
+        self.assertIn("123:100", bot.live_offers)
+        args = bot.store.enqueue.call_args.args
+        self.assertEqual(args[:2], ([42], "123:100"))
+        self.assertIn("बॉट ने देखा:", args[2])
+
+    def test_delivery_requires_recent_live_observation(self):
+        bot = Bot.__new__(Bot)
+        import threading
+        bot.live_lock = threading.Lock()
+        now = datetime.now(timezone.utc)
+        item = {"_id": "123:456:100"}
+        bot.live_offers = {"456:100": now}
+        self.assertTrue(bot.delivery_is_fresh(item, now + timedelta(seconds=2)))
+        self.assertFalse(bot.delivery_is_fresh(item, now + timedelta(seconds=5)))
+        bot.live_offers = {}
+        self.assertFalse(bot.delivery_is_fresh(item, now))
 
 
 if __name__ == "__main__":

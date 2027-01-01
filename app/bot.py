@@ -2,13 +2,17 @@ import json
 import logging
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation
 
 LOG = logging.getLogger("p2p")
+IST = timezone(timedelta(hours=5, minutes=30))
+POLL_SECONDS = 2
+MAX_OBSERVATION_AGE = timedelta(seconds=4)
 BINANCE_URL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
 MAX_PRICE = Decimal(os.getenv("MAX_PRICE_INR", "102.50"))
 MARKET_URL = "https://p2p.binance.com/en/trade/all-payments/USDT?fiat=INR"
@@ -41,6 +45,52 @@ def plan_keyboard(plans):
 
 def absent(value):
     return value is None or value == "" or value == [] or value == {} or value == 0 or value == "0"
+
+
+def display_time(value):
+    if value is None:
+        return "उपलब्ध नहीं"
+    return value.astimezone(IST).strftime("%d-%m-%Y %H:%M:%S IST")
+
+
+def parse_ad_time(value):
+    """Accept Binance epoch seconds, milliseconds or timezone-aware ISO dates."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)) or str(value).isdigit():
+            stamp = float(value)
+            if stamp >= 100_000_000_000:
+                stamp /= 1000
+            if stamp < 1_000_000_000:
+                return None
+            return datetime.fromtimestamp(stamp, timezone.utc)
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def display_count(value):
+    try:
+        n = Decimal(str(value))
+        if n.is_finite() and n >= 0 and n == n.to_integral_value():
+            return str(int(n))
+    except (InvalidOperation, ValueError, OverflowError):
+        pass
+    return "उपलब्ध नहीं"
+
+
+def display_rate(value):
+    try:
+        n = Decimal(str(value))
+        if n.is_finite() and 0 <= n <= 100:
+            if n <= 1:
+                n *= 100
+            return f"{n:.2f}%"
+    except (InvalidOperation, ValueError):
+        pass
+    return "उपलब्ध नहीं"
 
 
 def parse_offer(row):
@@ -85,22 +135,41 @@ def parse_offer(row):
         ident = str(adv["advNo"])
         if not ident:
             return None
-        advertiser = str((row.get("advertiser") or {}).get("nickName") or "Seller")
+        profile = row.get("advertiser") or {}
+        advertiser = " ".join(str(profile.get("nickName") or "उपलब्ध नहीं").split())
         return {"id": ident, "price": str(price), "low": str(low),
                 "high": str(high.quantize(Decimal("0.01"), rounding="ROUND_DOWN")),
-                "methods": list(dict.fromkeys(names)), "seller": advertiser}
+                "methods": list(dict.fromkeys(names)), "seller": advertiser,
+                "created_at": parse_ad_time(adv.get("createTime")),
+                "payment_minutes": display_count(adv.get("payTimeLimit")),
+                "orders": display_count(profile.get("orderCount")),
+                "month_orders": display_count(profile.get("monthOrderCount")),
+                "completed_month": display_count(profile.get("completedOrderNumOfLatest30day")),
+                "completion": display_rate(profile.get("monthFinishRate")),
+                "feedback": display_rate(profile.get("positiveRate",
+                    profile.get("positiveFeedbackRate"))),
+                "release_seconds": display_count(profile.get("advConfirmTime"))}
     except (KeyError, TypeError, ValueError, InvalidOperation, AttributeError):
         return None
 
 
-def offer_text(offer):
+def offer_text(offer, observed_at=None):
     return (f"🔔 Binance P2P · USDT\n"
+            f"विज्ञापन ID: {offer['id']}\n"
+            f"बना: {display_time(offer.get('created_at'))}\n"
+            f"बॉट ने देखा: {display_time(observed_at)}\n"
             f"कीमत: ₹{offer['price']} / USDT\n"
             f"उपलब्ध बजट: ₹{offer['low']}–₹{offer['high']}\n"
             f"पेमेंट: {', '.join(offer['methods'])}\n"
             f"विक्रेता: {offer['seller']}\n"
+            f"कुल ऑर्डर: {offer['orders']} · 30 दिन के ऑर्डर: {offer['month_orders']}\n"
+            f"30 दिन में पूरे हुए: {offer['completed_month']}\n"
+            f"30 दिन की कंप्लीशन रेट: {offer['completion']}\n"
+            f"सकारात्मक फीडबैक: {offer['feedback']}\n"
+            f"पेमेंट समय सीमा: {offer['payment_minutes']} मिनट · "
+            f"औसत रिलीज़: {offer['release_seconds']} सेकंड\n"
             "लिस्टिंग में अतिरिक्त KYC या शर्त का संकेत नहीं मिला। "
-            "ऑर्डर से पहले Binance पर शर्तें दोबारा देखें।\n"
+            "ऑर्डर से पहले Binance पर उपलब्धता और शर्तें देखें।\n"
             f"{MARKET_URL}")
 
 
@@ -115,6 +184,8 @@ class Bot:
         self.store = store
         self.billing = RazorpayBilling.from_env(store)
         self.stop = threading.Event()
+        self.live_lock = threading.Lock()
+        self.live_offers = {}
 
     def telegram(self, method, payload, timeout=30):
         result = request_json(f"https://api.telegram.org/bot{self.token}/{method}", payload, timeout)
@@ -192,33 +263,54 @@ class Bot:
 
     def monitor(self):
         pages = max(1, min(10, int(os.getenv("P2P_PAGES", "3"))))
-        delay = 5
-        while not self.stop.is_set():
-            started = time.monotonic()
-            try:
-                offers = []
-                for page in range(1, pages + 1):
-                    response = request_json(BINANCE_URL, {
-                        "page": page, "rows": 20, "payTypes": [],
-                        "asset": "USDT", "tradeType": "BUY", "fiat": "INR",
-                    })
-                    if not response.get("success") or not isinstance(response.get("data"), list):
-                        raise RuntimeError("Unexpected Binance response")
-                    rows = response["data"]
-                    offers.extend(o for row in rows if (o := parse_offer(row)))
-                    if len(rows) < 20:
-                        break
-                now = datetime.now(timezone.utc)
-                users = self.store.active_chat_ids(now)
-                for offer in offers:
-                    self.store.enqueue(users, offer["id"] + ":" + offer["price"],
-                                       offer_text(offer), now)
-                self.store.expire_pending(now)
-                delay = 5
-            except Exception as exc:
-                LOG.warning("P2P check failed (%s); retrying", type(exc).__name__)
-                delay = min(300, max(10, delay * 2))
-            self.stop.wait(max(0.1, delay - (time.monotonic() - started)))
+        backoff = POLL_SECONDS
+
+        def fetch_page(page):
+            response = request_json(BINANCE_URL, {
+                "page": page, "rows": 20, "payTypes": [],
+                "asset": "USDT", "tradeType": "BUY", "fiat": "INR",
+            }, timeout=5)
+            seen = datetime.now(timezone.utc)
+            if not response.get("success") or not isinstance(response.get("data"), list):
+                raise RuntimeError("Unexpected Binance response")
+            return response["data"], seen
+
+        with ThreadPoolExecutor(max_workers=min(3, pages)) as pool:
+            while not self.stop.is_set():
+                started = time.monotonic()
+                try:
+                    offers = {}
+                    futures = [pool.submit(fetch_page, page) for page in range(1, pages + 1)]
+                    for future in as_completed(futures):
+                        rows, seen = future.result()
+                        for row in rows:
+                            offer = parse_offer(row)
+                            if offer:
+                                fingerprint = offer["id"] + ":" + offer["price"]
+                                offers[fingerprint] = (offer, seen)
+                    now = datetime.now(timezone.utc)
+                    offers = {key: value for key, value in offers.items()
+                              if now - value[1] <= MAX_OBSERVATION_AGE}
+                    with self.live_lock:
+                        self.live_offers = {key: seen for key, (_, seen) in offers.items()}
+                    users = self.store.active_chat_ids(now)
+                    for fingerprint, (offer, seen) in offers.items():
+                        self.store.enqueue(users, fingerprint, offer_text(offer, seen), seen)
+                    self.store.expire_pending(now)
+                    backoff = POLL_SECONDS
+                except Exception as exc:
+                    with self.live_lock:
+                        self.live_offers = {}
+                    LOG.warning("P2P check failed (%s); retrying", type(exc).__name__)
+                    backoff = min(300, max(10, backoff * 2))
+                self.stop.wait(max(0.1, backoff - (time.monotonic() - started)))
+
+    def delivery_is_fresh(self, item, now):
+        # Delivery IDs are stored as chat_id:advertisement_id:price.
+        fingerprint = item["_id"].split(":", 1)[1]
+        with self.live_lock:
+            seen = self.live_offers.get(fingerprint)
+        return seen is not None and timedelta(0) <= now - seen <= MAX_OBSERVATION_AGE
 
     def deliver(self):
         while not self.stop.is_set():
@@ -228,11 +320,17 @@ class Bot:
                     self.stop.wait(0.5)
                     continue
                 now = datetime.now(timezone.utc)
-                if item["expires_at"] <= now or not self.store.is_active(item["chat_id"], now):
+                if (item["expires_at"] <= now or not self.delivery_is_fresh(item, now)
+                        or not self.store.is_active(item["chat_id"], now)):
+                    self.store.delete_delivery(item["_id"])
+                    continue
+                now = datetime.now(timezone.utc)
+                if item["expires_at"] <= now or not self.delivery_is_fresh(item, now):
                     self.store.delete_delivery(item["_id"])
                     continue
                 try:
-                    self.telegram("sendMessage", {"chat_id": item["chat_id"], "text": item["body"]})
+                    body = item["body"] + f"\nभेजने का समय: {display_time(now)}"
+                    self.telegram("sendMessage", {"chat_id": item["chat_id"], "text": body})
                 except urllib.error.HTTPError as exc:
                     if exc.code in (400, 403):
                         self.store.set_enabled(item["chat_id"], False)
