@@ -1,5 +1,12 @@
 # P2P Updater
 
+## फ़ाइल संरचना
+
+- `app/` में बॉट, सदस्यता, भुगतान, प्रबंधन और टेस्ट की Python फ़ाइलें हैं।
+- रूट में `.env.example`, `requirements.txt`, `requirements-migration.txt`, `Procfile`, `Dockerfile` और `compose.yaml` हैं।
+- `.env` में स्थानीय environment variables रखें। Heroku और Koyeb में इन्हें उनके environment settings में भरें।
+
+
 Binance USDT/INR की सार्वजनिक P2P लिस्टिंग से Telegram पर सदस्यता आधारित अलर्ट भेजने वाला Python worker। बॉट कोई ऑर्डर या भुगतान नहीं करता।
 
 ## अलर्ट के नियम
@@ -29,9 +36,9 @@ MongoDB में यूज़र, प्लान, समाप्ति, इ�
 
 संचालक के लिए होस्टिंग के कंसोल में उदाहरण
 
-    python manage.py grant 123456789 premium 30
-    python manage.py status 123456789
-    python manage.py revoke 123456789
+    python app/manage.py grant 123456789 premium 30
+    python app/manage.py status 123456789
+    python app/manage.py revoke 123456789
 
 पहले नंबर को /id से मिले निजी चैट ID से बदलें। उसी सक्रिय प्लान को फिर देने पर उसकी अवधि बढ़ती है। अलग प्लान देने पर नया प्लान उसी समय से शुरू होता है। यूज़र को /start भेजना होगा। सदस्यता समाप्त होने पर अलर्ट अपने-आप रुकते हैं।
 
@@ -52,26 +59,26 @@ MongoDB में यूज़र, प्लान, समाप्ति, इ�
 
 1. MongoDB का connection string लें और सुनिश्चित करें कि आपका होस्ट डेटाबेस तक पहुँच सकता है।
 2. GitHub से ऐप deploy करें। Settings → Config Vars में ऊपर के आवश्यक मान डालें।
-3. Resources में worker की एक instance चालू करें। Procfile का worker python -u bot.py चलाता है।
+3. Resources में worker की एक instance चालू करें। Procfile का worker python -u app/bot.py चलाता है।
 4. सदस्यता देने के लिए Heroku CLI में चलाएँ।
 
-       heroku run -a YOUR_APP python manage.py grant 123456789 premium 30
+       heroku run -a YOUR_APP python app/manage.py grant 123456789 premium 30
 
    YOUR_APP को अपने ऐप के नाम से बदलें। status और revoke भी इसी तरह चलाएँ। Worker की hosting पर शुल्क लग सकता है।
 
 ## Koyeb और Docker
 
-Koyeb पर GitHub से worker service बनाएँ। Dockerfile या Python runtime इस्तेमाल करें। Environment variables में TELEGRAM_BOT_TOKEN और MONGODB_URI दें। Run command python -u bot.py है। एक ही Telegram token के लिए एक worker चलाएँ।
+Koyeb पर GitHub से worker service बनाएँ। Dockerfile या Python runtime इस्तेमाल करें। Environment variables में TELEGRAM_BOT_TOKEN और MONGODB_URI दें। Run command python -u app/bot.py है। एक ही Telegram token के लिए एक worker चलाएँ।
 
 स्थानीय Docker के लिए .env.example की कॉपी .env नाम से बनाएँ, वास्तविक मान भरें और docker compose up -d --build चलाएँ।
 
 ## स्थानीय परीक्षण
 
-Python 3.12 में python -m pip install -r requirements.txt और फिर python -m unittest -v चलाएँ। बॉट चलाने के लिए environment variables सेट करके python bot.py चलाएँ। यूनिट टेस्ट में वास्तविक MongoDB या Telegram की ज़रूरत नहीं है।
+Python 3.12 में python -m pip install -r requirements.txt और फिर python -m unittest discover -s app -v चलाएँ। बॉट चलाने के लिए environment variables सेट करके python app/bot.py चलाएँ। यूनिट टेस्ट में वास्तविक MongoDB या Telegram की ज़रूरत नहीं है।
 
 ## पुराना SQL डेटा
 
-पुराना worker बंद करके पहले डेटाबेस की कॉपी रखें। SQLite के लिए python migrate_sql.py --sqlite PATH चलाएँ। PostgreSQL के लिए requirements-migration.txt इंस्टॉल करें, पुराने DATABASE_URL को environment में रखें और python migrate_sql.py --postgres चलाएँ। MONGODB_URI भी सेट होना चाहिए। पुराने सदस्य enabled free खाते बनते हैं और भेजे गए अलर्ट की पहचान आयात होती है। सक्रिय भुगतान प्लान के लिए manage.py grant चलाएँ।
+पुराना worker बंद करके पहले डेटाबेस की कॉपी रखें। SQLite के लिए python app/migrate_sql.py --sqlite PATH चलाएँ। PostgreSQL के लिए requirements-migration.txt इंस्टॉल करें, पुराने DATABASE_URL को environment में रखें और python app/migrate_sql.py --postgres चलाएँ। MONGODB_URI भी सेट होना चाहिए। पुराने सदस्य enabled free खाते बनते हैं और भेजे गए अलर्ट की पहचान आयात होती है। सक्रिय भुगतान प्लान के लिए app/manage.py grant चलाएँ।
 
 ## डेटा स्रोत
 
