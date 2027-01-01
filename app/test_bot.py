@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from bot import (Bot, display_rate, display_time, offer_text, parse_ad_time,
-                 parse_offer, plan_keyboard)
+                 parse_offer, parse_verified_detail, plan_keyboard)
 
 
 def example():
@@ -105,6 +105,50 @@ class FilterTests(unittest.TestCase):
         self.assertIsNone(parse_offer(row))
 
 
+class DetailVerificationTests(unittest.TestCase):
+    def detail(self):
+        row = example()
+        row["adv"].update(advStatus=1, isTradable=None, buyerKycLimit=None,
+                          adTradeInstructionTagInfoRets=[], adAdditionalKycVerifyItems=[],
+                          remarks="Pay via UPI only")
+        return row
+
+    def test_detail_terms_are_displayed(self):
+        offer = parse_verified_detail(self.detail(), "123", "100")
+        self.assertIsNotNone(offer)
+        self.assertIn("Pay via UPI only", offer_text(offer))
+
+    def test_screenshot_tags_reject_even_when_kyc_flag_is_zero(self):
+        row = self.detail()
+        row["adv"].update(buyerKycLimit=1, remarks="\n",
+                          adTradeInstructionTagInfoRets=[
+                              {"tagName": "title_statementrequired_tag",
+                               "tagNameContent": "Bank statement required"},
+                              {"tagName": "title_additionalkyc_tag",
+                               "tagNameContent": "Extra KYC required"}])
+        self.assertIsNone(parse_verified_detail(row, "123", "100"))
+        row["adv"]["buyerKycLimit"] = None
+        self.assertIsNone(parse_verified_detail(row, "123", "100"))
+
+    def test_delivery_reuses_recent_detail_for_multiple_users(self):
+        bot = Bot.__new__(Bot)
+        bot.detail_cache = {}
+        with patch("bot.fetch_ad_detail", return_value=self.detail()) as fetch:
+            self.assertIsNotNone(bot.verified_delivery_offer("123:100"))
+            self.assertIsNotNone(bot.verified_delivery_offer("123:100"))
+            fetch.assert_called_once_with("123")
+
+    def test_missing_changed_or_inactive_details_are_skipped(self):
+        row = self.detail()
+        del row["adv"]["adTradeInstructionTagInfoRets"]
+        self.assertIsNone(parse_verified_detail(row, "123", "100"))
+        self.assertIsNone(parse_verified_detail(self.detail(), "123", "99"))
+        self.assertIsNone(parse_verified_detail(self.detail(), "999", "100"))
+        row = self.detail()
+        row["adv"]["advStatus"] = 3
+        self.assertIsNone(parse_verified_detail(row, "123", "100"))
+
+
 class NotificationDetailsTests(unittest.TestCase):
     def test_ad_and_seller_details(self):
         row = example()
@@ -118,8 +162,8 @@ class NotificationDetailsTests(unittest.TestCase):
         self.assertEqual(offer["feedback"], "98.00%")
         self.assertEqual(offer["completed_month"], "28")
         self.assertEqual(display_time(offer["created_at"]), "01-01-2024 05:30:00 IST")
-        self.assertIn("विक्रेता: Example", offer_text(offer, datetime.now(timezone.utc)))
-        self.assertIn("पेमेंट समय सीमा: 15 मिनट", offer_text(offer))
+        self.assertIn("विक्रेता · Example", offer_text(offer, datetime.now(timezone.utc)))
+        self.assertIn("पेमेंट समय सीमा · 15 मिनट", offer_text(offer))
 
     def test_missing_details_are_not_invented(self):
         offer = parse_offer(example())
@@ -157,7 +201,7 @@ class NotificationDetailsTests(unittest.TestCase):
         self.assertIn("123:100", bot.live_offers)
         args = bot.store.enqueue.call_args.args
         self.assertEqual(args[:2], ([42], "123:100"))
-        self.assertIn("बॉट ने देखा:", args[2])
+        self.assertIn("बॉट ने देखा ·", args[2])
 
     def test_delivery_requires_recent_live_observation(self):
         bot = Bot.__new__(Bot)

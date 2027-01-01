@@ -15,6 +15,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 POLL_SECONDS = 2
 MAX_OBSERVATION_AGE = timedelta(seconds=4)
 BINANCE_URL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
+AD_DETAIL_URL = "https://p2p.binance.com/bapi/c2c/v2/public/c2c/adv/selected-adv/"
 MAX_PRICE = Decimal(os.getenv("MAX_PRICE_INR", "102.50"))
 MARKET_URL = "https://p2p.binance.com/en/trade/all-payments/USDT?fiat=INR"
 ALLOWED = {
@@ -100,6 +101,8 @@ def simple_terms(value):
         return ""
     if not isinstance(value, str) or len(value) > 1200:
         return None
+    if not value.strip():
+        return ""
     methods = "|".join(re.escape(name) for name in sorted(ALLOWED, key=len, reverse=True))
     payment = re.compile(
         rf"(?:(?:please )?(?:pay|payment) (?:via|by|through) )?(?:{methods})"
@@ -183,26 +186,72 @@ def parse_offer(row):
         return None
 
 
+def parse_verified_detail(detail, expected_id, expected_price):
+    """Require the detail response, whose tags can differ from search results."""
+    try:
+        adv = detail["adv"]
+        required = ("advStatus", "takerAdditionalKycRequired", "buyerKycLimit",
+                    "adTradeInstructionTagInfoRets", "adAdditionalKycVerifyItems", "remarks")
+        if any(key not in adv for key in required) or str(adv["advStatus"]) != "1":
+            return None
+        if adv.get("isTradable") is False:
+            return None
+        # The detail endpoint may return null for isTradable. The current search
+        # result must independently have marked this ad tradable.
+        detail = {**detail, "adv": {**adv, "isTradable": True}}
+        offer = parse_offer(detail)
+        if not offer or offer["id"] != expected_id:
+            return None
+        if Decimal(offer["price"]) != Decimal(expected_price):
+            return None
+        return offer
+    except (KeyError, TypeError, ValueError, InvalidOperation, AttributeError):
+        return None
+
+
+def fetch_ad_detail(adv_no):
+    if not isinstance(adv_no, str) or not adv_no.isdigit() or len(adv_no) > 32:
+        raise ValueError("Invalid advertisement ID")
+    req = urllib.request.Request(AD_DETAIL_URL + adv_no, headers={
+        "Accept": "application/json", "User-Agent": "P2P-Alert-Bot/1.0",
+    })
+    with urllib.request.urlopen(req, timeout=5) as response:
+        result = json.load(response)
+    if not result.get("success") or not isinstance(result.get("data"), dict):
+        raise RuntimeError("Unexpected Binance detail response")
+    return result["data"]
+
+
 def offer_text(offer, observed_at=None):
-    return (f"🔔 Binance P2P · USDT\n"
-            f"विज्ञापन ID: {offer['id']}\n"
-            f"बना: {display_time(offer.get('created_at'))}\n"
-            f"बॉट ने देखा: {display_time(observed_at)}\n"
-            f"कीमत: ₹{offer['price']} / USDT\n"
-            f"विज्ञापन की सीमा: ₹{inr_text(offer['ad_min'])}–₹{inr_text(offer['ad_max'])}\n"
-            f"अभी उपलब्ध सीमा: ₹{inr_text(offer['low'])}–₹{inr_text(offer['high'])}\n"
-            f"पेमेंट: {', '.join(offer['methods'])}\n"
-            f"विक्रेता: {offer['seller']}\n"
-            f"विक्रेता की दर्ज शर्तें: {offer['terms'] or 'कोई दर्ज शर्त नहीं मिली'}\n"
-            f"कुल ऑर्डर: {offer['orders']} · 30 दिन के ऑर्डर: {offer['month_orders']}\n"
-            f"30 दिन में पूरे हुए: {offer['completed_month']}\n"
-            f"30 दिन की कंप्लीशन रेट: {offer['completion']}\n"
-            f"सकारात्मक फीडबैक: {offer['feedback']}\n"
-            f"पेमेंट समय सीमा: {offer['payment_minutes']} मिनट · "
-            f"औसत रिलीज़: {offer['release_seconds']} सेकंड\n"
-            "लिस्टिंग में अतिरिक्त KYC या शर्त का संकेत नहीं मिला। "
-            "ऑर्डर से पहले Binance पर उपलब्धता और शर्तें देखें।\n"
-            f"{MARKET_URL}")
+    lines = [
+        "🔔 Binance P2P · USDT",
+        f"विक्रेता · {offer['seller']}",
+        f"कीमत · ₹{offer['price']} / USDT",
+        f"विज्ञापन की सीमा · ₹{inr_text(offer['ad_min'])}–₹{inr_text(offer['ad_max'])}",
+        f"उपलब्ध सीमा · ₹{inr_text(offer['low'])}–₹{inr_text(offer['high'])}",
+        f"पेमेंट · {', '.join(offer['methods'])}",
+        "",
+        "📋 विक्रेता की दर्ज शर्तें",
+        offer['terms'] or "Binance के विवरण में लिखित शर्त नहीं मिली।",
+        "",
+    ]
+    stats = []
+    for key, label in (("orders", "कुल ऑर्डर"), ("month_orders", "30 दिन के ऑर्डर"),
+                       ("completed_month", "30 दिन में पूरे"), ("completion", "कंप्लीशन"),
+                       ("feedback", "फीडबैक")):
+        if offer.get(key) and offer[key] != "उपलब्ध नहीं":
+            stats.append(f"{label} · {offer[key]}")
+    if stats:
+        lines.extend(["", *stats])
+    if offer.get("payment_minutes") != "उपलब्ध नहीं":
+        lines.append(f"पेमेंट समय सीमा · {offer['payment_minutes']} मिनट")
+    if offer.get("release_seconds") != "उपलब्ध नहीं":
+        lines.append(f"औसत रिलीज़ · {offer['release_seconds']} सेकंड")
+    lines.append(f"बॉट ने देखा · {display_time(observed_at)}")
+    if offer.get("created_at"):
+        lines.append(f"विज्ञापन बना · {display_time(offer['created_at'])}")
+    lines.extend([f"ID · {offer['id']}", MARKET_URL])
+    return "\n".join(lines)
 
 
 
@@ -218,6 +267,7 @@ class Bot:
         self.stop = threading.Event()
         self.live_lock = threading.Lock()
         self.live_offers = {}
+        self.detail_cache = {}
 
     def telegram(self, method, payload, timeout=30):
         result = request_json(f"https://api.telegram.org/bot{self.token}/{method}", payload, timeout)
@@ -344,6 +394,20 @@ class Bot:
             seen = self.live_offers.get(fingerprint)
         return seen is not None and timedelta(0) <= now - seen <= MAX_OBSERVATION_AGE
 
+    def verified_delivery_offer(self, fingerprint):
+        # Cache briefly across subscribers so one ad is not fetched per user.
+        now = time.monotonic()
+        cached = self.detail_cache.get(fingerprint)
+        if cached and now - cached[0] < (2 if cached[1] else 10):
+            return cached[1]
+        adv_no, price = fingerprint.rsplit(":", 1)
+        detail = fetch_ad_detail(adv_no)
+        offer = parse_verified_detail(detail, adv_no, price)
+        if len(self.detail_cache) >= 1000:
+            self.detail_cache.clear()
+        self.detail_cache[fingerprint] = (time.monotonic(), offer)
+        return offer
+
     def deliver(self):
         while not self.stop.is_set():
             try:
@@ -356,13 +420,21 @@ class Bot:
                         or not self.store.is_active(item["chat_id"], now)):
                     self.store.delete_delivery(item["_id"])
                     continue
+                fingerprint = item["_id"].split(":", 1)[1]
+                offer = self.verified_delivery_offer(fingerprint)
+                if not offer:
+                    self.store.delete_delivery(item["_id"])
+                    continue
                 now = datetime.now(timezone.utc)
                 if item["expires_at"] <= now or not self.delivery_is_fresh(item, now):
                     self.store.delete_delivery(item["_id"])
                     continue
+                with self.live_lock:
+                    seen = self.live_offers.get(fingerprint)
                 try:
-                    body = item["body"] + f"\nभेजने का समय: {display_time(now)}"
-                    self.telegram("sendMessage", {"chat_id": item["chat_id"], "text": body})
+                    body = offer_text(offer, seen) + f"\nभेजने का समय · {display_time(now)}"
+                    self.telegram("sendMessage", {"chat_id": item["chat_id"], "text": body,
+                                                  "disable_web_page_preview": True})
                 except urllib.error.HTTPError as exc:
                     if exc.code in (400, 403):
                         self.store.set_enabled(item["chat_id"], False)
