@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -93,6 +94,28 @@ def display_rate(value):
     return "उपलब्ध नहीं"
 
 
+def simple_terms(value):
+    """Only accept clearly non-restrictive payment notes; skip unknown conditions."""
+    if absent(value):
+        return ""
+    if not isinstance(value, str) or len(value) > 1200:
+        return None
+    methods = "|".join(re.escape(name) for name in sorted(ALLOWED, key=len, reverse=True))
+    payment = re.compile(
+        rf"(?:(?:please )?(?:pay|payment) (?:via|by|through) )?(?:{methods})"
+        r"(?: payment)?(?: only)?", re.IGNORECASE)
+    clauses = [part.strip() for part in re.split(r"[\n\r,;.!|]+", value) if part.strip()]
+    if not clauses or any(not payment.fullmatch(part) and
+                          part.casefold() not in ("thanks", "thank you") for part in clauses):
+        return None
+    return value.strip()
+
+
+def inr_text(value):
+    amount = format(Decimal(value), ",f")
+    return amount.rstrip("0").rstrip(".") if "." in amount else amount
+
+
 def parse_offer(row):
     """Fail closed on missing verification flags or unknown payment methods."""
     try:
@@ -105,11 +128,14 @@ def parse_offer(row):
             return None
         for key in ("minFiatAmountForAdditionalKyc", "adAdditionalKycVerifyItems",
                     "adTradeInstructionTagInfoRets", "buyerKycLimit",
-                    "buyerRegDaysLimit", "buyerBtcPositionLimit", "remarks",
+                    "buyerRegDaysLimit", "buyerBtcPositionLimit",
                     "autoReplyMsg", "isStarTraderAdditionalKycExclusion",
                     "isStarTraderCounterpartyConditionsExclusion"):
             if not absent(adv.get(key)):
                 return None
+        terms = simple_terms(adv.get("remarks"))
+        if terms is None:
+            return None
         for key, value in adv.items():
             if key.startswith(("userTradeCount", "userBuyTradeCount", "userSellTradeCount",
                                "userAllTradeCount", "userTradeComplete", "userTradeVolume")):
@@ -125,12 +151,16 @@ def parse_offer(row):
                 return None
             names.append(ALLOWED[name])
         price = Decimal(str(adv["price"]))
-        low = max(Decimal("2000"), Decimal(str(adv["minSingleTransAmount"])))
-        high = min(Decimal("15000"), Decimal(str(adv["maxSingleTransAmount"])),
-                   Decimal(str(adv["surplusAmount"])) * price)
-        if not all(n.is_finite() for n in (price, low, high)):
+        ad_min = Decimal(str(adv["minSingleTransAmount"]))
+        ad_max = Decimal(str(adv["maxSingleTransAmount"]))
+        surplus = Decimal(str(adv["surplusAmount"]))
+        if not all(n.is_finite() for n in (price, ad_min, ad_max, surplus)):
             return None
-        if price <= 0 or price >= MAX_PRICE or low > high:
+        if price <= 0 or price >= MAX_PRICE or ad_min < 0 or ad_max < ad_min or surplus <= 0:
+            return None
+        low = max(Decimal("1000"), ad_min)
+        high = min(ad_max, surplus * price).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+        if low > high:
             return None
         ident = str(adv["advNo"])
         if not ident:
@@ -138,8 +168,8 @@ def parse_offer(row):
         profile = row.get("advertiser") or {}
         advertiser = " ".join(str(profile.get("nickName") or "उपलब्ध नहीं").split())
         return {"id": ident, "price": str(price), "low": str(low),
-                "high": str(high.quantize(Decimal("0.01"), rounding="ROUND_DOWN")),
-                "methods": list(dict.fromkeys(names)), "seller": advertiser,
+                "high": str(high), "ad_min": str(ad_min), "ad_max": str(ad_max),
+                "terms": terms, "methods": list(dict.fromkeys(names)), "seller": advertiser,
                 "created_at": parse_ad_time(adv.get("createTime")),
                 "payment_minutes": display_count(adv.get("payTimeLimit")),
                 "orders": display_count(profile.get("orderCount")),
@@ -159,9 +189,11 @@ def offer_text(offer, observed_at=None):
             f"बना: {display_time(offer.get('created_at'))}\n"
             f"बॉट ने देखा: {display_time(observed_at)}\n"
             f"कीमत: ₹{offer['price']} / USDT\n"
-            f"उपलब्ध बजट: ₹{offer['low']}–₹{offer['high']}\n"
+            f"विज्ञापन की सीमा: ₹{inr_text(offer['ad_min'])}–₹{inr_text(offer['ad_max'])}\n"
+            f"अभी उपलब्ध सीमा: ₹{inr_text(offer['low'])}–₹{inr_text(offer['high'])}\n"
             f"पेमेंट: {', '.join(offer['methods'])}\n"
             f"विक्रेता: {offer['seller']}\n"
+            f"विक्रेता की दर्ज शर्तें: {offer['terms'] or 'कोई दर्ज शर्त नहीं मिली'}\n"
             f"कुल ऑर्डर: {offer['orders']} · 30 दिन के ऑर्डर: {offer['month_orders']}\n"
             f"30 दिन में पूरे हुए: {offer['completed_month']}\n"
             f"30 दिन की कंप्लीशन रेट: {offer['completion']}\n"

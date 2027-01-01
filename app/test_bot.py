@@ -47,6 +47,33 @@ class FilterTests(unittest.TestCase):
         offer = parse_offer(example())
         self.assertEqual((offer["low"], offer["high"]), ("5000", "10000.00"))
 
+    def test_minimum_and_no_upper_cap(self):
+        row = example()
+        row["adv"].update(minSingleTransAmount="1000", maxSingleTransAmount="50000",
+                          surplusAmount="600")
+        offer = parse_offer(row)
+        self.assertEqual((offer["low"], offer["high"]), ("1000", "50000.00"))
+        self.assertIn("₹1,000–₹50,000", offer_text(offer))
+        row["adv"].update(maxSingleTransAmount="999")
+        self.assertIsNone(parse_offer(row))
+
+    def test_ad_limit_and_available_limit_are_separate(self):
+        row = example()
+        row["adv"].update(minSingleTransAmount="500", maxSingleTransAmount="50000",
+                          surplusAmount="50")
+        offer = parse_offer(row)
+        self.assertEqual((offer["low"], offer["high"]), ("1000", "5000.00"))
+        self.assertEqual((offer["ad_min"], offer["ad_max"]), ("500", "50000"))
+
+    def test_simple_terms_are_shown_and_unknown_requirements_skipped(self):
+        row = example()
+        row["adv"]["remarks"] = "Pay via UPI only. Thank you."
+        offer = parse_offer(row)
+        self.assertIn("Pay via UPI only. Thank you.", offer_text(offer))
+        for terms in ("PAN required", "Verification", "Send receipt", "Call before payment"):
+            row["adv"]["remarks"] = terms
+            self.assertIsNone(parse_offer(row), terms)
+
     def test_price_and_limits(self):
         for key, value in (("price", "102.50"), ("price", "NaN"),
                            ("minSingleTransAmount", "16000"), ("surplusAmount", "1")):
