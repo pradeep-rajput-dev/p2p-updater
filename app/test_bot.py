@@ -64,6 +64,10 @@ class FilterTests(unittest.TestCase):
         offer = parse_offer(row)
         self.assertEqual((offer["low"], offer["high"]), ("900", "5000.00"))
         self.assertEqual((offer["ad_min"], offer["ad_max"]), ("900", "50000"))
+        message = offer_text(offer)
+        self.assertIn("उपलब्ध सीमा · ₹900–₹5,000", message)
+        self.assertNotIn("विज्ञापन की सीमा", message)
+        self.assertNotIn("₹50,000", message)
 
     def test_ad_minimum_boundaries(self):
         for minimum, accepted in (("500", False), ("800", False), ("899", False),

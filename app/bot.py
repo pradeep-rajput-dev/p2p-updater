@@ -228,7 +228,6 @@ def offer_text(offer, observed_at=None):
         "🔔 Binance P2P · USDT",
         f"विक्रेता · {offer['seller']}",
         f"कीमत · ₹{offer['price']} / USDT",
-        f"विज्ञापन की सीमा · ₹{inr_text(offer['ad_min'])}–₹{inr_text(offer['ad_max'])}",
         f"उपलब्ध सीमा · ₹{inr_text(offer['low'])}–₹{inr_text(offer['high'])}",
         f"पेमेंट · {', '.join(offer['methods'])}",
         "",
