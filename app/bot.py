@@ -159,9 +159,10 @@ def parse_offer(row):
         surplus = Decimal(str(adv["surplusAmount"]))
         if not all(n.is_finite() for n in (price, ad_min, ad_max, surplus)):
             return None
-        if price <= 0 or price >= MAX_PRICE or ad_min < 0 or ad_max < ad_min or surplus <= 0:
+        if (price <= 0 or price >= MAX_PRICE or not Decimal("900") <= ad_min <= Decimal("20000")
+                or ad_max < ad_min or surplus <= 0):
             return None
-        low = max(Decimal("1000"), ad_min)
+        low = ad_min
         high = min(ad_max, surplus * price).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
         if low > high:
             return None

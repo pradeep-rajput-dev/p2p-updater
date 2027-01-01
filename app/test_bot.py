@@ -59,11 +59,24 @@ class FilterTests(unittest.TestCase):
 
     def test_ad_limit_and_available_limit_are_separate(self):
         row = example()
-        row["adv"].update(minSingleTransAmount="500", maxSingleTransAmount="50000",
+        row["adv"].update(minSingleTransAmount="900", maxSingleTransAmount="50000",
                           surplusAmount="50")
         offer = parse_offer(row)
-        self.assertEqual((offer["low"], offer["high"]), ("1000", "5000.00"))
-        self.assertEqual((offer["ad_min"], offer["ad_max"]), ("500", "50000"))
+        self.assertEqual((offer["low"], offer["high"]), ("900", "5000.00"))
+        self.assertEqual((offer["ad_min"], offer["ad_max"]), ("900", "50000"))
+
+    def test_ad_minimum_boundaries(self):
+        for minimum, accepted in (("500", False), ("800", False), ("899", False),
+                                  ("900", True), ("1000", True), ("12000", True),
+                                  ("18000", True), ("20000", True), ("20001", False)):
+            with self.subTest(minimum=minimum):
+                row = example()
+                row["adv"].update(minSingleTransAmount=minimum,
+                                  maxSingleTransAmount="50000", surplusAmount="600")
+                offer = parse_offer(row)
+                self.assertEqual(offer is not None, accepted)
+                if accepted:
+                    self.assertEqual(offer["low"], minimum)
 
     def test_simple_terms_are_shown_and_unknown_requirements_skipped(self):
         row = example()
