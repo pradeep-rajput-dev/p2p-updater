@@ -2,20 +2,17 @@ import unittest
 from datetime import timedelta
 from unittest.mock import MagicMock
 
-from razorpay_billing import RazorpayBilling, matches_paid_link, parse_plans
+from razorpay_billing import RazorpayBilling, matches_paid_link, DEFAULT_PLANS
 from subscriptions import MongoStore, utcnow
 
 
 class BillingTests(unittest.TestCase):
     def test_plan_configuration(self):
-        self.assertEqual(parse_plans('{"premium":{"amount_inr":199.50,"days":30}}'),
-                         {"premium": {"amount": 19950, "days": 30}})
-        for raw in ('{"unknown":{"amount_inr":10,"days":1}}',
-                    '{"basic":{"amount_inr":0,"days":1}}',
-                    '{"basic":{"amount_inr":1.001,"days":1}}',
-                    '{"basic":{"amount_inr":10,"days":0}}'):
-            with self.assertRaises(ValueError):
-                parse_plans(raw)
+        prices = {"basic": 100, "standard": 180, "premium": 280, "ultimate": 450}
+        self.assertEqual(DEFAULT_PLANS, {
+            name: {"amount": price * 100, "days": 30}
+            for name, price in prices.items()
+        })
 
     def test_paid_link_matches_order(self):
         order = {"_id": "ref", "link_id": "plink", "amount": 19900}

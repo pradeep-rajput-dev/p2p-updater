@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 
 LOG = logging.getLogger("p2p")
 BINANCE_URL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
-MAX_PRICE = Decimal(os.getenv("MAX_PRICE_INR", "102"))
+MAX_PRICE = Decimal(os.getenv("MAX_PRICE_INR", "102.50"))
 MARKET_URL = "https://p2p.binance.com/en/trade/all-payments/USDT?fiat=INR"
 ALLOWED = {
     "upi": "UPI", "digital erupee": "Digital eRupee",

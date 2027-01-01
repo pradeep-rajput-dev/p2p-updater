@@ -1,37 +1,20 @@
 """Razorpay Payment Links for one-time subscription purchases."""
-import json
 import logging
 import os
 import uuid
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
 
-from subscriptions import PLANS, utcnow
+from subscriptions import utcnow
 
 LOG = logging.getLogger("p2p.billing")
 
 
-def parse_plans(raw):
-    if not raw:
-        return {}
-    data = json.loads(raw, parse_float=Decimal)
-    if not isinstance(data, dict):
-        raise ValueError("RAZORPAY_PLANS_JSON must be an object")
-    plans = {}
-    for name, config in data.items():
-        if name not in PLANS or not isinstance(config, dict):
-            raise ValueError("Unknown plan")
-        try:
-            rupees = Decimal(str(config["amount_inr"]))
-            paise = rupees * 100
-            days = config["days"]
-            if (not paise.is_finite() or paise < 100 or paise != paise.to_integral_value()
-                    or type(days) is not int or days < 1 or days > 3650):
-                raise ValueError("Invalid price or duration")
-            plans[name] = {"amount": int(paise), "days": days}
-        except (KeyError, InvalidOperation, TypeError) as exc:
-            raise ValueError("Invalid plan configuration") from exc
-    return plans
+# Monthly prices in INR, following the hi2 plan prices.
+MONTHLY_PRICES_INR = {"basic": 100, "standard": 180, "premium": 280, "ultimate": 450}
+DEFAULT_PLANS = {
+    name: {"amount": rupees * 100, "days": 30}
+    for name, rupees in MONTHLY_PRICES_INR.items()
+}
 
 
 def matches_paid_link(link, order):
@@ -53,13 +36,13 @@ class RazorpayBilling:
     def from_env(cls, store):
         key = os.environ.get("RAZORPAY_KEY_ID", "").strip()
         secret = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
-        plans = parse_plans(os.environ.get("RAZORPAY_PLANS_JSON", ""))
-        if not key and not secret and not plans:
+        if not key and not secret:
             return None
-        if not key or not secret or not plans:
-            raise ValueError("Set both Razorpay keys and RAZORPAY_PLANS_JSON")
+        if not key or not secret:
+            raise ValueError("Set both Razorpay keys")
         import razorpay
-        return cls(store, razorpay.Client(auth=(key, secret)), plans)
+        return cls(store, razorpay.Client(auth=(key, secret)),
+                   {name: cfg.copy() for name, cfg in DEFAULT_PLANS.items()})
 
     def plan_text(self):
         return "\n".join(
