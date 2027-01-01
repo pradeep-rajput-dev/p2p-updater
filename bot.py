@@ -1,9 +1,8 @@
-import contextlib
 import json
 import logging
 import os
-import sqlite3
 import threading
+from datetime import datetime, timezone
 import time
 import urllib.error
 import urllib.request
@@ -97,52 +96,15 @@ def offer_text(offer):
             f"{MARKET_URL}")
 
 
-class Database:
-    def __init__(self, connection, postgres):
-        self.connection = connection
-        self.postgres = postgres
 
-    def execute(self, sql, args=()):
-        if self.postgres:
-            sql = sql.replace("?", "%s")
-        return self.connection.execute(sql, args)
-
-    def executescript(self, script):
-        for statement in script.split(";"):
-            if statement.strip():
-                self.execute(statement)
-
-
-@contextlib.contextmanager
-def database(path):
-    postgres = path.startswith(("postgres://", "postgresql://"))
-    if postgres:
-        import psycopg
-        conn = psycopg.connect(path, connect_timeout=15)
-    else:
-        conn = sqlite3.connect(path, timeout=15)
-        conn.execute("PRAGMA journal_mode=WAL")
-    try:
-        with conn:
-            yield Database(conn, postgres)
-    finally:
-        conn.close()
+from subscriptions import MongoStore, PLANS, format_status
 
 
 class Bot:
-    def __init__(self, token, db_path):
+    def __init__(self, token, store):
         self.token = token
-        self.db = db_path
+        self.store = store
         self.stop = threading.Event()
-        with database(self.db) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS subscribers (chat_id BIGINT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS outbox (
-                  chat_id BIGINT NOT NULL, fingerprint TEXT NOT NULL,
-                  body TEXT NOT NULL, expires DOUBLE PRECISION NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
-                  PRIMARY KEY(chat_id, fingerprint));
-                CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
-            """)
 
     def telegram(self, method, payload, timeout=30):
         result = request_json(f"https://api.telegram.org/bot{self.token}/{method}", payload, timeout)
@@ -150,45 +112,49 @@ class Bot:
             raise RuntimeError("Telegram request failed")
         return result["result"]
 
+    def handle_command(self, chat_id, cmd):
+        if cmd == "/start":
+            self.store.set_enabled(chat_id, True)
+            return "नमस्ते! अलर्ट पाने के लिए सक्रिय सदस्यता चाहिए। /status से स्थिति देखें। /plans में प्लान देखें।"
+        if cmd == "/stop":
+            self.store.set_enabled(chat_id, False)
+            self.store.clear_pending(chat_id)
+            return "अलर्ट बंद हैं। आपकी सदस्यता की अवधि बनी रहेगी।"
+        if cmd == "/status":
+            return format_status(self.store.get_user(chat_id))
+        if cmd == "/id":
+            return f"आपका Telegram ID: {chat_id}"
+        if cmd == "/plans":
+            return ("प्लान: " + ", ".join(PLANS) +
+                    "। सदस्यता के लिए बॉट के संचालक से संपर्क करें। /trial से उपलब्ध ट्रायल लें।")
+        if cmd == "/trial":
+            if self.store.activate_trial(chat_id):
+                return "🎁 ट्रायल चालू है। /status से अवधि देखें। /start से अलर्ट चालू करें।"
+            return "ट्रायल उपलब्ध नहीं है। पहले इस्तेमाल हो चुका है या सदस्यता पहले से सक्रिय है।"
+        if cmd == "/test":
+            return ("🔔 डेमो, असली डील नहीं।\n₹99.80 / USDT\n"
+                    "₹5,000–₹12,000 · UPI\nअतिरिक्त शर्त नहीं (उदाहरण)")
+        if cmd == "/help":
+            return "/start · /stop · /status · /id · /plans · /trial · /test"
+        return None
+
     def command_loop(self):
-        with database(self.db) as db:
-            row = db.execute("SELECT value FROM state WHERE key='offset'").fetchone()
-        offset = int(row[0]) if row else 0
+        offset = self.store.get_offset()
         while not self.stop.is_set():
             try:
                 updates = self.telegram("getUpdates", {"offset": offset, "timeout": 20,
-                                                       "allowed_updates": ["message"]}, 30)
+                                                        "allowed_updates": ["message"]}, 30)
                 for update in updates:
                     msg = update.get("message") or {}
                     chat = msg.get("chat") or {}
                     if chat.get("type") == "private" and isinstance(chat.get("id"), int):
-                        chat_id = chat["id"]
-                        cmd = (msg.get("text") or "").split()
-                        cmd = cmd[0].split("@")[0].lower() if cmd else ""
-                        reply = None
-                        if cmd == "/start":
-                            with database(self.db) as db:
-                                db.execute("INSERT INTO subscribers VALUES (?) ON CONFLICT(chat_id) DO NOTHING", (chat_id,))
-                            reply = "✅ अलर्ट चालू हैं। /stop से बंद करें, /status से स्थिति देखें।"
-                        elif cmd == "/stop":
-                            with database(self.db) as db:
-                                db.execute("DELETE FROM subscribers WHERE chat_id=?", (chat_id,))
-                                db.execute("DELETE FROM outbox WHERE chat_id=?", (chat_id,))
-                            reply = "अलर्ट बंद कर दिए गए हैं।"
-                        elif cmd == "/status":
-                            with database(self.db) as db:
-                                active = db.execute("SELECT 1 FROM subscribers WHERE chat_id=?", (chat_id,)).fetchone()
-                            reply = "अलर्ट चालू हैं।" if active else "अलर्ट बंद हैं। /start से चालू करें।"
-                        elif cmd == "/test":
-                            reply = ("🔔 डेमो, असली डील नहीं।\n₹99.80 / USDT\n"
-                                     "₹5,000–₹12,000 · UPI\nअतिरिक्त शर्त नहीं (उदाहरण)")
-                        elif cmd == "/help":
-                            reply = "/start · /stop · /status · /test"
+                        words = (msg.get("text") or "").split()
+                        cmd = words[0].split("@")[0].lower() if words else ""
+                        reply = self.handle_command(chat["id"], cmd)
                         if reply:
-                            self.telegram("sendMessage", {"chat_id": chat_id, "text": reply})
+                            self.telegram("sendMessage", {"chat_id": chat["id"], "text": reply})
                     offset = update["update_id"] + 1
-                    with database(self.db) as db:
-                        db.execute("INSERT INTO state VALUES ('offset', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(offset),))
+                    self.store.set_offset(offset)
             except Exception as exc:
                 LOG.warning("Telegram polling failed (%s)", type(exc).__name__)
                 self.stop.wait(5)
@@ -211,18 +177,12 @@ class Bot:
                     offers.extend(o for row in rows if (o := parse_offer(row)))
                     if len(rows) < 20:
                         break
-                now = time.time()
-                with database(self.db) as db:
-                    for offer in offers:
-                        fingerprint = offer["id"] + ":" + offer["price"]
-                        db.execute("""
-                          INSERT INTO outbox(chat_id,fingerprint,body,expires)
-                          SELECT chat_id,?,?,? FROM subscribers WHERE TRUE
-                          ON CONFLICT(chat_id,fingerprint) DO UPDATE SET
-                            body=excluded.body, expires=excluded.expires
-                            WHERE outbox.sent=0
-                        """, (fingerprint, offer_text(offer), now + 30))
-                    db.execute("DELETE FROM outbox WHERE sent=0 AND expires<?", (now,))
+                now = datetime.now(timezone.utc)
+                users = self.store.active_chat_ids(now)
+                for offer in offers:
+                    self.store.enqueue(users, offer["id"] + ":" + offer["price"],
+                                       offer_text(offer), now)
+                self.store.expire_pending(now)
                 delay = 5
             except Exception as exc:
                 LOG.warning("P2P check failed (%s); retrying", type(exc).__name__)
@@ -232,23 +192,20 @@ class Bot:
     def deliver(self):
         while not self.stop.is_set():
             try:
-                with database(self.db) as db:
-                    item = db.execute("""
-                      SELECT o.chat_id,o.fingerprint,o.body FROM outbox o
-                      JOIN subscribers s ON s.chat_id=o.chat_id
-                      WHERE o.sent=0 AND o.expires>? ORDER BY o.expires LIMIT 1
-                    """, (time.time(),)).fetchone()
+                item = self.store.next_delivery()
                 if not item:
                     self.stop.wait(0.5)
                     continue
-                chat_id, fingerprint, body = item
+                now = datetime.now(timezone.utc)
+                if item["expires_at"] <= now or not self.store.is_active(item["chat_id"], now):
+                    self.store.delete_delivery(item["_id"])
+                    continue
                 try:
-                    self.telegram("sendMessage", {"chat_id": chat_id, "text": body})
+                    self.telegram("sendMessage", {"chat_id": item["chat_id"], "text": item["body"]})
                 except urllib.error.HTTPError as exc:
                     if exc.code in (400, 403):
-                        with database(self.db) as db:
-                            db.execute("DELETE FROM subscribers WHERE chat_id=?", (chat_id,))
-                            db.execute("DELETE FROM outbox WHERE chat_id=?", (chat_id,))
+                        self.store.set_enabled(item["chat_id"], False)
+                        self.store.clear_pending(item["chat_id"])
                         continue
                     if exc.code == 429:
                         try:
@@ -258,9 +215,7 @@ class Bot:
                         self.stop.wait(max(1, wait))
                         continue
                     raise
-                with database(self.db) as db:
-                    db.execute("UPDATE outbox SET sent=1 WHERE chat_id=? AND fingerprint=?",
-                               (chat_id, fingerprint))
+                self.store.mark_sent(item["_id"], now)
                 self.stop.wait(0.06)
             except Exception as exc:
                 LOG.warning("Delivery failed (%s)", type(exc).__name__)
@@ -286,10 +241,10 @@ if __name__ == "__main__":
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise SystemExit("Set TELEGRAM_BOT_TOKEN first.")
-    path = os.getenv("DATABASE_URL") or os.getenv("DB_PATH", "data/bot.sqlite3")
-    if not path.startswith(("postgres://", "postgresql://")):
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    store = MongoStore.from_env()
     try:
-        Bot(token, path).run()
+        Bot(token, store).run()
     except KeyboardInterrupt:
         pass
+    finally:
+        store.close()
