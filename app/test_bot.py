@@ -23,7 +23,7 @@ class FilterTests(unittest.TestCase):
         self.assertEqual((offer["low"], offer["high"]), ("5000", "10000.00"))
 
     def test_price_and_limits(self):
-        for key, value in (("price", "102"), ("price", "NaN"),
+        for key, value in (("price", "102.50"), ("price", "NaN"),
                            ("minSingleTransAmount", "16000"), ("surplusAmount", "1")):
             row = example()
             row["adv"][key] = value
