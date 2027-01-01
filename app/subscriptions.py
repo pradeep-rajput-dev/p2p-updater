@@ -2,7 +2,7 @@
 import os
 from datetime import datetime, timedelta, timezone
 
-PLANS = ("basic", "standard", "premium", "ultimate")
+PLANS = ("starter", "basic", "standard", "premium", "ultimate")
 
 
 def utcnow():

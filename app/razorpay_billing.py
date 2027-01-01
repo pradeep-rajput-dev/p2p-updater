@@ -10,7 +10,7 @@ LOG = logging.getLogger("p2p.billing")
 
 
 # Monthly prices in INR, following the hi2 plan prices.
-MONTHLY_PRICES_INR = {"basic": 100, "standard": 180, "premium": 280, "ultimate": 450}
+MONTHLY_PRICES_INR = {"starter": 1, "basic": 100, "standard": 180, "premium": 280, "ultimate": 450}
 DEFAULT_PLANS = {
     name: {"amount": rupees * 100, "days": 30}
     for name, rupees in MONTHLY_PRICES_INR.items()

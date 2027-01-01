@@ -8,7 +8,7 @@ from subscriptions import MongoStore, utcnow
 
 class BillingTests(unittest.TestCase):
     def test_plan_configuration(self):
-        prices = {"basic": 100, "standard": 180, "premium": 280, "ultimate": 450}
+        prices = {"starter": 1, "basic": 100, "standard": 180, "premium": 280, "ultimate": 450}
         self.assertEqual(DEFAULT_PLANS, {
             name: {"amount": price * 100, "days": 30}
             for name, price in prices.items()
