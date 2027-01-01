@@ -1,1 +1,2 @@
 pymongo[srv]>=4.8,<5
+razorpay>=1.4,<2

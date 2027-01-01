@@ -29,8 +29,10 @@ class MongoStore:
         self.users = db.users
         self.deliveries = db.deliveries
         self.state = db.state
+        self.payments = db.payments
         self.users.create_index([("enabled", 1), ("expires_at", 1)])
         self.deliveries.create_index([("sent", 1), ("expires_at", 1)])
+        self.payments.create_index([("status", 1), ("created_at", 1)])
 
     @classmethod
     def from_env(cls):
@@ -141,3 +143,36 @@ class MongoStore:
 
     def mark_sent(self, ident, now):
         self.deliveries.update_one({"_id": ident}, {"$set": {"sent": True, "sent_at": now}})
+
+
+    def save_payment(self, order):
+        self.payments.insert_one(order)
+
+    def update_payment(self, reference, fields):
+        self.payments.update_one({"_id": reference}, {"$set": fields})
+
+    def pending_payments(self):
+        return self.payments.find({"status": {"$in": ["issued", "applied"]}}).sort("created_at", 1)
+
+    def apply_payment(self, chat_id, plan, days, link_id):
+        """Extend once per payment link, including after a worker restart."""
+        if plan not in PLANS or days < 1:
+            raise ValueError("Invalid plan")
+        self.ensure_user(chat_id)
+        for _ in range(8):
+            user = self.get_user(chat_id)
+            if any(item.get("payment_link_id") == link_id for item in user.get("history", [])):
+                return
+            now = utcnow()
+            old_expiry = user.get("expires_at")
+            base = old_expiry if user.get("plan_id") == plan and old_expiry and old_expiry > now else now
+            expiry = base + timedelta(days=days)
+            result = self.users.update_one({
+                "_id": chat_id, "plan_id": user.get("plan_id"),
+                "expires_at": old_expiry, "history.payment_link_id": {"$ne": link_id}
+            }, {"$set": {"plan_id": plan, "expires_at": expiry},
+                "$push": {"history": {"action": "payment", "plan_id": plan,
+                    "at": now, "expires_at": expiry, "payment_link_id": link_id}}})
+            if result.matched_count:
+                return
+        raise RuntimeError("Subscription changed; retry later")

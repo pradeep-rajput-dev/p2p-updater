@@ -98,12 +98,14 @@ def offer_text(offer):
 
 
 from subscriptions import MongoStore, PLANS, format_status
+from razorpay_billing import RazorpayBilling
 
 
 class Bot:
     def __init__(self, token, store):
         self.token = token
         self.store = store
+        self.billing = RazorpayBilling.from_env(store)
         self.stop = threading.Event()
 
     def telegram(self, method, payload, timeout=30):
@@ -112,7 +114,7 @@ class Bot:
             raise RuntimeError("Telegram request failed")
         return result["result"]
 
-    def handle_command(self, chat_id, cmd):
+    def handle_command(self, chat_id, cmd, args=()):
         if cmd == "/start":
             self.store.set_enabled(chat_id, True)
             return "नमस्ते! अलर्ट पाने के लिए सक्रिय सदस्यता चाहिए। /status से स्थिति देखें। /plans में प्लान देखें।"
@@ -125,8 +127,22 @@ class Bot:
         if cmd == "/id":
             return f"आपका Telegram ID: {chat_id}"
         if cmd == "/plans":
+            if self.billing:
+                return "उपलब्ध प्लान\n" + self.billing.plan_text()
             return ("प्लान: " + ", ".join(PLANS) +
                     "। सदस्यता के लिए बॉट के संचालक से संपर्क करें। /trial से उपलब्ध ट्रायल लें।")
+        if cmd == "/buy":
+            if not self.billing:
+                return "ऑनलाइन भुगतान अभी चालू नहीं है। संचालक से संपर्क करें।"
+            plan = args[0].lower() if args else ""
+            if plan not in self.billing.plans:
+                return "कृपया प्लान चुनें:\n" + self.billing.plan_text()
+            try:
+                url = self.billing.create_link(chat_id, plan)
+                return f"{plan} के भुगतान के लिए लिंक\n{url}\nभुगतान के बाद सदस्यता अपने-आप चालू होगी।"
+            except Exception as exc:
+                LOG.warning("Payment link creation failed (%s)", type(exc).__name__)
+                return "भुगतान लिंक अभी नहीं बन सका। कुछ देर बाद फिर प्रयास करें।"
         if cmd == "/trial":
             if self.store.activate_trial(chat_id):
                 return "🎁 ट्रायल चालू है। /status से अवधि देखें। /start से अलर्ट चालू करें।"
@@ -135,7 +151,7 @@ class Bot:
             return ("🔔 डेमो, असली डील नहीं।\n₹99.80 / USDT\n"
                     "₹5,000–₹12,000 · UPI\nअतिरिक्त शर्त नहीं (उदाहरण)")
         if cmd == "/help":
-            return "/start · /stop · /status · /id · /plans · /trial · /test"
+            return "/start · /stop · /status · /id · /plans · /buy · /trial · /test"
         return None
 
     def command_loop(self):
@@ -150,7 +166,7 @@ class Bot:
                     if chat.get("type") == "private" and isinstance(chat.get("id"), int):
                         words = (msg.get("text") or "").split()
                         cmd = words[0].split("@")[0].lower() if words else ""
-                        reply = self.handle_command(chat["id"], cmd)
+                        reply = self.handle_command(chat["id"], cmd, words[1:])
                         if reply:
                             self.telegram("sendMessage", {"chat_id": chat["id"], "text": reply})
                     offset = update["update_id"] + 1
@@ -221,9 +237,19 @@ class Bot:
                 LOG.warning("Delivery failed (%s)", type(exc).__name__)
                 self.stop.wait(5)
 
+    def payment_loop(self):
+        while not self.stop.is_set():
+            if self.billing:
+                try:
+                    self.billing.reconcile(lambda chat_id, text: self.telegram(
+                        "sendMessage", {"chat_id": chat_id, "text": text}))
+                except Exception as exc:
+                    LOG.warning("Payment polling failed (%s)", type(exc).__name__)
+            self.stop.wait(20)
+
     def run(self):
         threads = [threading.Thread(target=fn, daemon=True) for fn in
-                   (self.command_loop, self.monitor, self.deliver)]
+                   (self.command_loop, self.monitor, self.deliver, self.payment_loop)]
         for thread in threads:
             thread.start()
         try:
