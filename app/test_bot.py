@@ -1,7 +1,8 @@
 import copy
 import unittest
+from unittest.mock import MagicMock
 
-from bot import parse_offer
+from bot import Bot, parse_offer, plan_keyboard
 
 
 def example():
@@ -15,6 +16,28 @@ def example():
             "surplusAmount": "100", "tradeMethods": [{"tradeMethodName": "UPI"}],
         },
     }
+
+
+class PurchaseMenuTests(unittest.TestCase):
+    def test_plan_buttons_send_buy_commands(self):
+        keyboard = plan_keyboard({"basic": {}, "premium": {}})["keyboard"]
+        self.assertEqual([row[0]["text"] for row in keyboard],
+                         ["/buy basic", "/buy premium"])
+
+    def test_selected_plan_creates_link(self):
+        bot = Bot.__new__(Bot)
+        bot.billing = MagicMock()
+        bot.billing.plans = {"premium": {}}
+        bot.billing.create_link.return_value = "https://example.test/pay"
+        self.assertIn("https://example.test/pay", bot.handle_command(123, "/buy", ["premium"]))
+        bot.billing.create_link.assert_called_once_with(123, "premium")
+
+    def test_no_selection_does_not_create_link(self):
+        bot = Bot.__new__(Bot)
+        bot.billing = MagicMock()
+        bot.billing.plans = {"premium": {}}
+        bot.handle_command(123, "/buy")
+        bot.billing.create_link.assert_not_called()
 
 
 class FilterTests(unittest.TestCase):

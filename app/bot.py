@@ -31,6 +31,14 @@ def request_json(url, payload, timeout=15):
         return json.load(response)
 
 
+def plan_keyboard(plans):
+    return {
+        "keyboard": [[{"text": f"/buy {name}"}] for name in plans],
+        "resize_keyboard": True,
+        "one_time_keyboard": True,
+    }
+
+
 def absent(value):
     return value is None or value == "" or value == [] or value == {} or value == 0 or value == "0"
 
@@ -168,7 +176,14 @@ class Bot:
                         cmd = words[0].split("@")[0].lower() if words else ""
                         reply = self.handle_command(chat["id"], cmd, words[1:])
                         if reply:
-                            self.telegram("sendMessage", {"chat_id": chat["id"], "text": reply})
+                            payload = {"chat_id": chat["id"], "text": reply}
+                            if self.billing and (cmd == "/plans" or (
+                                    cmd == "/buy" and (len(words) < 2 or
+                                    words[1].lower() not in self.billing.plans))):
+                                payload["reply_markup"] = plan_keyboard(self.billing.plans)
+                            elif self.billing and cmd == "/buy":
+                                payload["reply_markup"] = {"remove_keyboard": True}
+                            self.telegram("sendMessage", payload)
                     offset = update["update_id"] + 1
                     self.store.set_offset(offset)
             except Exception as exc:
