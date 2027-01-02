@@ -228,7 +228,8 @@ class NotificationDetailsTests(unittest.TestCase):
         item = {"_id": "123:456:100"}
         bot.live_offers = {"456:100": now}
         self.assertTrue(bot.delivery_is_fresh(item, now + timedelta(seconds=2)))
-        self.assertFalse(bot.delivery_is_fresh(item, now + timedelta(seconds=5)))
+        self.assertTrue(bot.delivery_is_fresh(item, now + timedelta(seconds=19)))
+        self.assertFalse(bot.delivery_is_fresh(item, now + timedelta(seconds=21)))
         bot.live_offers = {}
         self.assertFalse(bot.delivery_is_fresh(item, now))
 
