@@ -12,11 +12,12 @@ from decimal import Decimal, InvalidOperation
 
 LOG = logging.getLogger("p2p")
 IST = timezone(timedelta(hours=5, minutes=30))
-POLL_SECONDS = 2
-MAX_OBSERVATION_AGE = timedelta(seconds=4)
+POLL_SECONDS = 1
+# Keep offers alive long enough for Binance detail verification and Telegram delivery.
+MAX_OBSERVATION_AGE = timedelta(seconds=20)
 BINANCE_URL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
 AD_DETAIL_URL = "https://p2p.binance.com/bapi/c2c/v2/public/c2c/adv/selected-adv/"
-MAX_PRICE = Decimal(os.getenv("MAX_PRICE_INR", "102.50"))
+MAX_PRICE = Decimal(os.getenv("MAX_PRICE_INR", "103"))
 MARKET_URL = "https://p2p.binance.com/en/trade/all-payments/USDT?fiat=INR"
 ALLOWED = {
     "upi": "UPI", "digital erupee": "Digital eRupee",
@@ -383,8 +384,8 @@ class Bot:
                 except Exception as exc:
                     with self.live_lock:
                         self.live_offers = {}
-                    LOG.warning("P2P check failed (%s); retrying", type(exc).__name__)
-                    backoff = min(300, max(10, backoff * 2))
+                    LOG.exception("P2P check failed; retrying")
+                    backoff = min(30, max(2, backoff * 2))
                 self.stop.wait(max(0.1, backoff - (time.monotonic() - started)))
 
     def delivery_is_fresh(self, item, now):
@@ -451,7 +452,7 @@ class Bot:
                 self.store.mark_sent(item["_id"], now)
                 self.stop.wait(0.06)
             except Exception as exc:
-                LOG.warning("Delivery failed (%s)", type(exc).__name__)
+                LOG.exception("Delivery failed")
                 self.stop.wait(5)
 
     def payment_loop(self):
